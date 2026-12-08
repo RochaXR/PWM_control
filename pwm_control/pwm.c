@@ -32,6 +32,8 @@ void PWM_setDuty(uint8_t pDutyPercent) { //parametros do pwm
 		pDutyPercent = 100; // impede valores maiores que 100% (trava)
 	}
 	
+	gCurrentDutyPercent = pDutyPercent; // Salva o duty para o PWM_getDuty()
+	
 	if (pDutyPercent == 0) {
 		// o OCR0A=0 ainda gera um pulso minimo de 1 tick (~0,4%). necessario forçar o 0v, desconectando o pino (inverter as portas = 0)
 		//no caso, a PD6
@@ -39,11 +41,11 @@ void PWM_setDuty(uint8_t pDutyPercent) { //parametros do pwm
 		PORTD  &= ~(1<<PORTD6);
 		OCR0A = 0;
 		} else {
-		// Conecta o sinal PWM no pino PD6 em modo nao-inversor (COM0A1=1, COM0A0=0):
+		// conecta o sinal PWM no pino PD6 em modo nao-inversor (COM0A1=1, COM0A0=0):
 		// fica em 5V enquanto TCNT0 <= OCR0A e cai para 0V no restante do ciclo
 		TCCR0A = (TCCR0A & ~(1<<COM0A0)) | (1<<COM0A1);
 		// Regra de tres (1..100% -> 0..255).
-		// Usamos cast (uint16_t) porque 100 * 255 = 25500 (estouraria um uint8_t de 255!)
+		// Usamos cast (uint16_t) porque 100 * 255 = 25500 (estouraria um uint8_t de 255)
 		OCR0A = (uint8_t)(((uint16_t)pDutyPercent * 255) / 100);
 	}
 }

@@ -8,8 +8,9 @@
 #include <xc.h>
 
 
-int main(void)
-{
+int main(void){
+	PWM_config();
+	PWM_setDuty(50); //PWM em 50%, OCR0A = 127
     while(1)
     {
         //TODO:: Please write your application code 

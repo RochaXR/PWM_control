@@ -8,8 +8,11 @@
 
 #ifndef PWM_H_
 #define PWM_H_
+#include <stdint.h>
 
-
+void PWM_config(void);
+void PWM_setDuty(uint8_t PWM_getPercent);
+uint8_t PWM_getDuty(void);
 
 
 

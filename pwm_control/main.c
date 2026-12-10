@@ -1,113 +1,138 @@
 ﻿/*
- * main.c
- *
- * Created: 12/2/2026 2:07:58 PM
- *  Author: João Pedro Rocha
- * Revisado por IA
- */ 
+ * main.c - Projeto Final CA6 Microcontroladores (ATmega328P / Bancada Datapool PIC-2377)
+ * Controle em Laco Aberto: PWM 2 canais (D6/D5), Sensor RPM (D2), UART 9600,
+ * Rampa ACC, Ponte H, Teclas 0/1/2 (A0/A1/A2) e Buzzer (D7).
+ */
+
 #define F_CPU 16000000
 #include <xc.h>
 #include <stdint.h>
-#include <string.h>         // strcmp() e strncmp()
+#include <string.h>
 #include "avr/interrupt.h"
+#include "util/delay.h"
 
 #include "pwm.h"
 #include "Sensor_optico.h"
 #include "uart.h"
 #include "ponte_h.h"
+#include "botoes.h"
 
-
-uint16_t gMotorRpm  = 0;
-uint8_t  gDutyAtual = 0;    // Duty cycle aplicado agora no PWM (comeca parado = 0%)
-uint8_t  gDutyAlvo  = 0;    // Duty cycle desejado pelo usuario (comando DUTY)
-uint8_t  gAccTaxa   = 10;   // Rampa padrao: 10%/s (alteravel pelo comando ACC)
-uint8_t gDirAlvo = 0; // Sentido desejado (so inverte na Ponte H quando PWM chegar em 0%)
+uint16_t gMotorRpm   = 0;
+uint8_t  gDutyAtual  = 0;
+uint8_t  gDutyAlvo   = 0;
+uint8_t  gAccTaxa    = 10;  // Rampa padrao: 10%/s
+uint8_t  gDirAlvo    = 0;   // Sentido desejado (0 ou 1)
+uint8_t  gEstopAtivo = 0;   // 1 = emergencia travada em 0%
 
 char gCmdLine[UART_RX_BUFFER_SIZE];
 
-// Converte texto (ex: "50" ou "-10") para numero inteiro.
-// Retorna 1 se for valido, ou 0 se tiver letras / estiver vazio.
+// Aciona o Buzzer da Datapool (PD7 / D7 -> EXT1 pino 1): 0 = bip curto, 1 = bip longo
+void BUZZER_bip(uint8_t pLongo) {
+	PORTD |= (1<<PORTD7);
+	if (pLongo) {
+		_delay_ms(250);
+	} else {
+		_delay_ms(40);
+	}
+	PORTD &= ~(1<<PORTD7);
+}
+
 uint8_t parseNumero(const char *pTexto, int16_t *pResultado) {
 	int16_t tSinal = 1;
 	int16_t tValor = 0;
 
-	if (*pTexto == '\0') {
-		return 0; // Parametro vazio -> invalido
-	}
-
-	// Verifica se o usuario digitou numero negativo (ex: DUTY -10)
+	if (*pTexto == '\0') { return 0; }
 	if (*pTexto == '-') {
 		tSinal = -1;
 		pTexto++;
-		if (*pTexto == '\0') {
-			return 0; // Digitou so "-" sem numero
-		}
+		if (*pTexto == '\0') { return 0; }
 	}
-
-	// Le cada digito e garante que sao apenas numeros '0'..'9'
 	while (*pTexto != '\0') {
-		if (*pTexto < '0' || *pTexto > '9') {
-			return 0; // Encontrou letra ou simbolo invalido!
-		}
-		if (tValor < 1000) { // Trava simples para evitar overflow de int16_t
-			tValor = (tValor * 10) + (*pTexto - '0');
-		}
+		if (*pTexto < '0' || *pTexto > '9') { return 0; }
+		if (tValor < 1000) { tValor = (tValor * 10) + (*pTexto - '0'); }
 		pTexto++;
 	}
-
 	*pResultado = tValor * tSinal;
 	return 1;
 }
 
-
-// Avanca gDutyAtual suavemente em direcao a gDutyAlvo (com rampa de descida na inversao!)
 void RAMPA_atualizar(void) {
-	// Se o sentido pedido for diferente do atual: desacelera suavemente ate 0% primeiro!
+	if (gEstopAtivo != 0) {
+		return; // Em emergencia, motor fica bloqueado em 0%
+	}
+
+	// Se pediu inversao de sentido: desacelera suavemente ate 0% antes de virar!
 	if (gDirAlvo != PONTEH_getDir()) {
 		if (gDutyAtual > gAccTaxa) {
-			gDutyAtual -= gAccTaxa; // Rampa de descida
+			gDutyAtual -= gAccTaxa;
 			PWM_setDuty(gDutyAtual);
-			} else {
+		} else {
 			gDutyAtual = 0;
-			PWM_setDuty(0);          // Parou o motor em 0%
-			PONTEH_setDir(gDirAlvo); // Agora inverte a Ponte H com seguranca!
+			PWM_setDuty(0);
+			PONTEH_setDir(gDirAlvo);
 		}
 		return;
 	}
 
-	// Mesmo sentido: rampa normal de subida ou descida ate gDutyAlvo
+	// Mesmo sentido: rampa suave ate gDutyAlvo
 	if (gDutyAtual < gDutyAlvo) {
-		if ((gDutyAlvo - gDutyAtual) > gAccTaxa) {
-			gDutyAtual += gAccTaxa;
-			} else {
-			gDutyAtual = gDutyAlvo;
-		}
+		if ((gDutyAlvo - gDutyAtual) > gAccTaxa) { gDutyAtual += gAccTaxa; }
+		else { gDutyAtual = gDutyAlvo; }
 		PWM_setDuty(gDutyAtual);
-		} else if (gDutyAtual > gDutyAlvo) {
-		if ((gDutyAtual - gDutyAlvo) > gAccTaxa) {
-			gDutyAtual -= gAccTaxa;
-			} else {
-			gDutyAtual = gDutyAlvo;
-		}
+	} else if (gDutyAtual > gDutyAlvo) {
+		if ((gDutyAtual - gDutyAlvo) > gAccTaxa) { gDutyAtual -= gAccTaxa; }
+		else { gDutyAtual = gDutyAlvo; }
 		PWM_setDuty(gDutyAtual);
 	}
 }
 
 int main(void) {
-	DDRB |= (1<<DDB5);    // LED onboard D13 (PB5) como saida (heartbeat de 1s)
+	DDRB  |=  (1<<DDB5);    // LED onboard D13 (PB5) = heartbeat 1s
+	DDRD  |=  (1<<DDD7);    // Buzzer Datapool D7 (PD7 -> EXT1-1)
+	PORTD &= ~(1<<PORTD7);  // Buzzer inicia desligado
 
-	PWM_config();         // Timer0 Fast PWM em PD6 (D6)
-	PONTEH_config();      // Configura pinos IN1 (PD4) e IN2 (PD5) da Ponte H
-	sensor_config();      // INT0 (PD2) + Timer1 CTC (1,000s)
-	UART_config();        // Serial 9600 bps, 8N1, RX por interrupcao
+	PONTEH_config();        // Sentido inicial 0
+	PWM_config();           // Timer0 Fast PWM nos canais D6 (OC0A) e D5 (OC0B)
+	sensor_config();        // INT0 (PD2) + Timer1 CTC (1,000s)
+	UART_config();          // Serial 9600 bps, 8N1
+	BOTOES_config();        // Teclas 0 (E-STOP), 1 (-PWM), 2 (+PWM) em A0/A1/A2
 
-	sei();                // Liga interrupcoes globais!
+	sei();                  // Liga interrupcoes globais!
 
-	PWM_setDuty(0);       // Motor inicia parado (0%) por seguranca
-	UART_sendString("Sistema OK! Cmds: DUTY 0..100 | ACC 1..100 | READ DUTY | READ SPEED\r\n");
+	PWM_setDuty(0);
+	UART_sendString("Sistema OK! Cmds: DUTY | ACC | DIR | READ DUTY | READ SPEED | RESET\r\n");
 
 	while (1) {
-		// 1. A cada 1,000 segundo exato: atualiza rampa, le RPM, pisca D13 e imprime
+		// 0. Leitura dos botoes fisicos da Datapool
+		uint8_t tBotao = BOTOES_lerEvento();
+		if (tBotao == BTN_ESTOP) {
+			if (gEstopAtivo == 0) {
+				gEstopAtivo = 1;
+				gDutyAlvo   = 0;
+				gDutyAtual  = 0;
+				PWM_setDuty(0);
+				BUZZER_bip(1); // Bip longo de alerta!
+				UART_sendString("!!! E-STOP ACIONADO - MOTOR PARADO !!!\r\n");
+			} else {
+				gEstopAtivo = 0;
+				BUZZER_bip(0); // Bip curto de confirmacao
+				UART_sendString("OK: E-STOP liberado\r\n");
+			}
+		} else if (tBotao == BTN_MAIS && gEstopAtivo == 0) {
+			if (gDutyAlvo <= 90) { gDutyAlvo += 10; } else { gDutyAlvo = 100; }
+			BUZZER_bip(0);
+			UART_sendString("BTN +PWM -> Alvo: ");
+			UART_sendNumber(gDutyAlvo);
+			UART_sendString("%\r\n");
+		} else if (tBotao == BTN_MENOS && gEstopAtivo == 0) {
+			if (gDutyAlvo >= 10) { gDutyAlvo -= 10; } else { gDutyAlvo = 0; }
+			BUZZER_bip(0);
+			UART_sendString("BTN -PWM -> Alvo: ");
+			UART_sendNumber(gDutyAlvo);
+			UART_sendString("%\r\n");
+		}
+
+		// 1. A cada 1,000 segundo exato: rampa, RPM, LED D13 e telemetria Serial
 		if (sensor_novaContagem()) {
 			RAMPA_atualizar();
 			gMotorRpm = sensor_gRpm();
@@ -121,10 +146,14 @@ int main(void) {
 			UART_sendNumber(gMotorRpm);
 			UART_sendString(" | DIR: ");
 			UART_sendNumber(PONTEH_getDir());
+			if (gEstopAtivo != 0) {
+				BUZZER_bip(0); // Alarme pulsante a cada 1s enquanto E-STOP estiver ativo!
+				UART_sendString(" [E-STOP]");
+			}
 			UART_sendString("\r\n");
 		}
 
-		// 2. Interpreta comandos recebidos pela Serial
+		// 2. Comandos recebidos pela Serial
 		if (UART_hasLine()) {
 			UART_getLine(gCmdLine);
 
@@ -133,56 +162,60 @@ int main(void) {
 				UART_sendNumber(PWM_getDuty());
 				UART_sendString("%\r\n");
 
-				} else if (strcmp(gCmdLine, "READ SPEED") == 0) {
+			} else if (strcmp(gCmdLine, "READ SPEED") == 0) {
 				UART_sendString("SPEED: ");
 				UART_sendNumber(gMotorRpm);
 				UART_sendString(" RPM\r\n");
 
-				} else if (strncmp(gCmdLine, "DUTY ", 5) == 0) {
+			} else if (strcmp(gCmdLine, "RESET") == 0) {
+				gEstopAtivo = 0;
+				BUZZER_bip(0);
+				UART_sendString("OK: E-STOP liberado\r\n");
+
+			} else if (strncmp(gCmdLine, "DUTY ", 5) == 0) {
 				int16_t tValor = 0;
 				if (!parseNumero(gCmdLine + 5, &tValor)) {
 					UART_sendString("ERRO: parametro invalido\r\n");
-					} else if (tValor < 0 || tValor > 100) {
+				} else if (tValor < 0 || tValor > 100) {
 					UART_sendString("ERRO: DUTY fora da faixa (0..100)\r\n");
-					} else {
+				} else if (gEstopAtivo != 0) {
+					UART_sendString("ERRO: E-STOP ativo! Envie RESET\r\n");
+				} else {
 					gDutyAlvo = (uint8_t)tValor;
 					UART_sendString("OK: DUTY alvo = ");
 					UART_sendNumber(gDutyAlvo);
 					UART_sendString("%\r\n");
 				}
 
-				} else if (strncmp(gCmdLine, "ACC ", 4) == 0) {
+			} else if (strncmp(gCmdLine, "ACC ", 4) == 0) {
 				int16_t tValor = 0;
 				if (!parseNumero(gCmdLine + 4, &tValor)) {
 					UART_sendString("ERRO: parametro invalido\r\n");
-					} else if (tValor < 1 || tValor > 100) {
+				} else if (tValor < 1 || tValor > 100) {
 					UART_sendString("ERRO: ACC fora da faixa (1..100)\r\n");
-					} else {
+				} else {
 					gAccTaxa = (uint8_t)tValor;
 					UART_sendString("OK: ACC = ");
 					UART_sendNumber(gAccTaxa);
 					UART_sendString("%/s\r\n");
 				}
 
-							} else if (strncmp(gCmdLine, "DIR ", 4) == 0) {
-							int16_t tValor = 0;
-							if (!parseNumero(gCmdLine + 4, &tValor)) {
-								UART_sendString("ERRO: parametro invalido\r\n");
-								} else if (tValor != 0 && tValor != 1) {
-								UART_sendString("ERRO: DIR deve ser 0 ou 1\r\n");
-								} else {
-								gDirAlvo = (uint8_t)tValor;
-								UART_sendString("OK: DIR alvo = ");
-								UART_sendNumber(gDirAlvo);
-								UART_sendString("\r\n");
-							}
-					
-				
-
+			} else if (strncmp(gCmdLine, "DIR ", 4) == 0) {
+				int16_t tValor = 0;
+				if (!parseNumero(gCmdLine + 4, &tValor)) {
+					UART_sendString("ERRO: parametro invalido\r\n");
+				} else if (tValor != 0 && tValor != 1) {
+					UART_sendString("ERRO: DIR deve ser 0 ou 1\r\n");
 				} else {
+					gDirAlvo = (uint8_t)tValor;
+					UART_sendString("OK: DIR alvo = ");
+					UART_sendNumber(gDirAlvo);
+					UART_sendString("\r\n");
+				}
+
+			} else {
 				UART_sendString("ERRO: comando invalido\r\n");
 			}
 		}
 	}
-}		
-					
+}

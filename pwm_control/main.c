@@ -14,11 +14,14 @@
 #include "pwm.h"
 #include "Sensor_optico.h"
 #include "uart.h"
+#include "ponte_h.h"
+
 
 uint16_t gMotorRpm  = 0;
 uint8_t  gDutyAtual = 0;    // Duty cycle aplicado agora no PWM (comeca parado = 0%)
 uint8_t  gDutyAlvo  = 0;    // Duty cycle desejado pelo usuario (comando DUTY)
 uint8_t  gAccTaxa   = 10;   // Rampa padrao: 10%/s (alteravel pelo comando ACC)
+uint8_t gDirAlvo = 0; // Sentido desejado (so inverte na Ponte H quando PWM chegar em 0%)
 
 char gCmdLine[UART_RX_BUFFER_SIZE];
 
@@ -56,20 +59,35 @@ uint8_t parseNumero(const char *pTexto, int16_t *pResultado) {
 	return 1;
 }
 
-// Avanca gDutyAtual suavemente em direcao a gDutyAlvo (1 passo por segundo)
+
+// Avanca gDutyAtual suavemente em direcao a gDutyAlvo (com rampa de descida na inversao!)
 void RAMPA_atualizar(void) {
+	// Se o sentido pedido for diferente do atual: desacelera suavemente ate 0% primeiro!
+	if (gDirAlvo != PONTEH_getDir()) {
+		if (gDutyAtual > gAccTaxa) {
+			gDutyAtual -= gAccTaxa; // Rampa de descida
+			PWM_setDuty(gDutyAtual);
+			} else {
+			gDutyAtual = 0;
+			PWM_setDuty(0);          // Parou o motor em 0%
+			PONTEH_setDir(gDirAlvo); // Agora inverte a Ponte H com seguranca!
+		}
+		return;
+	}
+
+	// Mesmo sentido: rampa normal de subida ou descida ate gDutyAlvo
 	if (gDutyAtual < gDutyAlvo) {
 		if ((gDutyAlvo - gDutyAtual) > gAccTaxa) {
-			gDutyAtual += gAccTaxa; // Sobe um degrau da rampa
+			gDutyAtual += gAccTaxa;
 			} else {
-			gDutyAtual = gDutyAlvo; // Chegou no alvo sem ultrapassar!
+			gDutyAtual = gDutyAlvo;
 		}
 		PWM_setDuty(gDutyAtual);
 		} else if (gDutyAtual > gDutyAlvo) {
 		if ((gDutyAtual - gDutyAlvo) > gAccTaxa) {
-			gDutyAtual -= gAccTaxa; // Desce um degrau da rampa
+			gDutyAtual -= gAccTaxa;
 			} else {
-			gDutyAtual = gDutyAlvo; // Chegou no alvo sem ultrapassar!
+			gDutyAtual = gDutyAlvo;
 		}
 		PWM_setDuty(gDutyAtual);
 	}
@@ -79,6 +97,7 @@ int main(void) {
 	DDRB |= (1<<DDB5);    // LED onboard D13 (PB5) como saida (heartbeat de 1s)
 
 	PWM_config();         // Timer0 Fast PWM em PD6 (D6)
+	PONTEH_config();      // Configura pinos IN1 (PD4) e IN2 (PD5) da Ponte H
 	sensor_config();      // INT0 (PD2) + Timer1 CTC (1,000s)
 	UART_config();        // Serial 9600 bps, 8N1, RX por interrupcao
 
@@ -100,6 +119,8 @@ int main(void) {
 			UART_sendNumber(gDutyAlvo);
 			UART_sendString("%) | RPM: ");
 			UART_sendNumber(gMotorRpm);
+			UART_sendString(" | DIR: ");
+			UART_sendNumber(PONTEH_getDir());
 			UART_sendString("\r\n");
 		}
 
@@ -143,11 +164,25 @@ int main(void) {
 					UART_sendString("%/s\r\n");
 				}
 
+							} else if (strncmp(gCmdLine, "DIR ", 4) == 0) {
+							int16_t tValor = 0;
+							if (!parseNumero(gCmdLine + 4, &tValor)) {
+								UART_sendString("ERRO: parametro invalido\r\n");
+								} else if (tValor != 0 && tValor != 1) {
+								UART_sendString("ERRO: DIR deve ser 0 ou 1\r\n");
+								} else {
+								gDirAlvo = (uint8_t)tValor;
+								UART_sendString("OK: DIR alvo = ");
+								UART_sendNumber(gDirAlvo);
+								UART_sendString("\r\n");
+							}
+					
+				
+
 				} else {
 				UART_sendString("ERRO: comando invalido\r\n");
 			}
 		}
 	}
-}
-
-		
+}		
+					

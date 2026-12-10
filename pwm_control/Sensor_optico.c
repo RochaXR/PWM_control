@@ -19,8 +19,7 @@ ISR(INT0_vect) {
 }
 // dispara a cada 1,000 segundo exato (TCNT1 == OCR1A)
 ISR(TIMER1_COMPA_vect) {
-	// 1 pulso => pulsos em 1 segundo * 60 = voltas por minuto (RPM)
-	gRpmAtual = gContaPulso;
+	gRpmAtual = gContaPulso * 60; // 1 pulso => pulsos em 1 segundo * 60 = voltas por minuto (RPM)
 	gContaPulso = 0;     // Zera contador para a proxima janela de 1s
 	gNovoRpm = 1;     // Avisa o main.c que ja tem leitura nova
 }

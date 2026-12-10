@@ -130,6 +130,16 @@ int main(void) {
 			UART_sendString("BTN -PWM -> Alvo: ");
 			UART_sendNumber(gDutyAlvo);
 			UART_sendString("%\r\n");
+		
+		} else if (tBotao == BTN_ACC) {
+		if      (gAccTaxa < 10) { gAccTaxa = 10; }
+		else if (gAccTaxa < 20) { gAccTaxa = 20; }
+		else if (gAccTaxa < 50) { gAccTaxa = 50; }
+		else                    { gAccTaxa = 5;  }
+		BUZZER_bip(0);
+		UART_sendString("BTN ACC -> ");
+		UART_sendNumber(gAccTaxa);
+		UART_sendString("%/s\r\n");
 		}
 
 		// 1. A cada 1,000 segundo exato: rampa, RPM, LED D13 e telemetria Serial
